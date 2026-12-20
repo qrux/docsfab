@@ -273,13 +273,30 @@ export function createDocumentationGapLedger(input: {
       addObservations(observations, entry.observations);
     }
   }
-  addObservations(observations, current, true);
+  // Keep an observation that a prior reconciliation points at, instead of replacing it
+  // with an equivalent newer copy: replacing it orphans the found/fixed/verified chain,
+  // and decoding then rejects an honest ledger as invalid-reconciliation.
+  const referenced = new Set<string>();
+  for (const entry of priorEntries.values()) {
+    for (const reconciliation of entry.reconciliations) {
+      referenced.add(reconciliation.negativeObservationSha256);
+      referenced.add(reconciliation.evidenceObservationSha256);
+    }
+  }
+  for (const finding of current) {
+    const existing = observations
+      .get(finding.stableGapId)
+      ?.get(findingEquivalenceSha256(finding));
+    if (existing && referenced.has(existing.observationSha256)) continue;
+    addObservations(observations, [finding], true);
+  }
   assertSameSnapshotDeterminism(observations);
   const gapIds = [...observations.keys()].sort();
   const entries = gapIds.map((stableGapId) => {
     const history = [...observations.get(stableGapId)!.values()].sort(compareFindings);
+    const incoming = currentByGap.get(stableGapId);
     const selected =
-      currentByGap.get(stableGapId) ??
+      (incoming && observations.get(stableGapId)!.get(findingEquivalenceSha256(incoming))) ??
       priorEntries
         .get(stableGapId)
         ?.observations.find(
