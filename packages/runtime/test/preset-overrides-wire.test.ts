@@ -778,6 +778,8 @@ describe("a profile slot runs the operator's reasoning settings", () => {
   it.each([
     ["claude-sonnet-5", "turns its default thinking off", { type: "disabled" }, false],
     ["claude-opus-5-5", "cannot turn thinking off, and says so", undefined, true],
+    // dfx fork: Sonnet 5.5 refuses `disabled` and takes `between_tools` as thinking off.
+    ["claude-sonnet-5-5", "turns thinking off with between_tools (dfx fork)", { type: "between_tools" }, false],
     ["claude-opus-4-7", "thinks only when asked (control)", undefined, false],
   ])("with reasoning off, Messages model %s %s", async (modelId, _what, thinking, warned) => {
     const upstream = await startModelUpstream({ expectedKey: KEY });

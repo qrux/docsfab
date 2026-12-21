@@ -767,6 +767,12 @@ async function createBoundModelConnection(
     config.transport === "anthropic-messages" &&
     config.profile.reasoning === false &&
     anthropicDefaultThinking(config.modelId) === "disable";
+  // dfx fork: a model that refuses `disabled` but accepts `between_tools`
+  // turns thinking off with that spelling instead.
+  const betweenToolsThinking =
+    config.transport === "anthropic-messages" &&
+    config.profile.reasoning === false &&
+    anthropicDefaultThinking(config.modelId) === "between-tools";
   if (!config.profile.compatibility.apiFormats.includes(config.apiFormat)) {
     throw new Error(
       `Model ${config.providerId}/${config.modelId} is incompatible with API format ${config.apiFormat}.`,
@@ -1063,7 +1069,9 @@ async function createBoundModelConnection(
                 config.transport,
                 authorizedOutputTokens,
                 {
-                  disableThinking: disableHubSonnetThinking || disableDefaultThinking,
+                  disableThinking:
+                    disableHubSonnetThinking || disableDefaultThinking || betweenToolsThinking,
+                  ...(betweenToolsThinking ? { thinkingOffType: "between_tools" as const } : {}),
                   reasoningControl: config.measuredReasoningControl?.control,
                   ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
                 },
@@ -1299,6 +1307,8 @@ function finalizeProviderPayload(
   maxOutputTokens: number,
   laneRules: {
     readonly disableThinking: boolean;
+    /** dfx fork: the `thinking.type` that turns thinking off; "disabled" when unset. */
+    readonly thinkingOffType?: "disabled" | "between_tools";
     readonly reasoningControl?: InstalledReasoningControl;
     /** The operator's reasoning effort; never sent with thinking off. */
     readonly reasoningEffort?: string;
@@ -1352,7 +1362,7 @@ function finalizeProviderPayload(
     // Any `reasoning_effort` an earlier hook left is removed: on this route
     // "none" is inert and "low" was observed to be refused with a 408.
     delete payloadRecord.reasoning_effort;
-    payloadRecord.thinking = { type: "disabled" };
+    payloadRecord.thinking = { type: laneRules.thinkingOffType ?? "disabled" };
   } else if (laneRules.reasoningEffort) {
     applyReasoningEffort(payloadRecord, transport, laneRules.reasoningEffort);
   }

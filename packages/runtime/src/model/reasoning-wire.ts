@@ -75,12 +75,16 @@ export function anthropicThinking(modelId: string): {
  * think whatever DocsFab sends. Pi's catalog has no flag for this. Other
  * models think only when asked.
  */
-const DEFAULT_THINKING: Readonly<Record<string, "disable" | "always">> = {
+// dfx fork: "between-tools" marks a model whose thinking-off spelling is
+// `{type: "between_tools"}`; the API refuses `{type: "disabled"}` for it and
+// says so in its 400 ("To turn thinking off on this model, send ...
+// between_tools"). The model then does not think before responding.
+const DEFAULT_THINKING: Readonly<Record<string, "disable" | "always" | "between-tools">> = {
   "claude-sonnet-5": "disable",
   "claude-opus-5": "disable",
   "claude-haiku-5-5": "disable",
   "claude-opus-5-5": "always",
-  "claude-sonnet-5-5": "always",
+  "claude-sonnet-5-5": "between-tools",
   "claude-fable-5": "always",
   "claude-fable-5-1": "always",
   "claude-mythos-5": "always",
@@ -88,7 +92,9 @@ const DEFAULT_THINKING: Readonly<Record<string, "disable" | "always">> = {
 };
 
 /** How a model treats a Messages request without `thinking`, matched like the catalog. */
-export function anthropicDefaultThinking(modelId: string): "disable" | "always" | undefined {
+export function anthropicDefaultThinking(
+  modelId: string,
+): "disable" | "always" | "between-tools" | undefined {
   const [id] = Object.keys(DEFAULT_THINKING)
     .filter(
       (each) => modelId === each || modelId.endsWith(`/${each}`) || modelId.endsWith(`-${each}`),
