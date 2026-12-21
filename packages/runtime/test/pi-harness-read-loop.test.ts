@@ -793,8 +793,9 @@ describe("PiHarness read-loop supervision", () => {
     expect(reRead).not.toContain(READ_EVIDENCE_NOTICE_PREFIX);
   }, 120_000);
 
-  // A complete host-preflighted batch reaches the read-loop checkpoint. A
-  // mixed batch with an unregistered name must fail closed at turn_end.
+  // A complete host-preflighted batch reaches the read-loop checkpoint. dfx fork: a
+  // mixed batch with an unregistered name settles that call as failed, returns the
+  // SDK's error to the model on the next request, and the run continues.
   it.each([
     ["settled as observed", false],
     ["mixed unpreflighted batch", true],
@@ -847,17 +848,13 @@ describe("PiHarness read-loop supervision", () => {
       // Positive control: a second lease that brought a new file renews.
       const renewed = await run("other.md");
       if (mixedBatch) {
-        const failure = await captureInferenceFailure(
-          renewed.harness,
-          stepInput(renewed.repositoryPath),
+        // dfx fork: the unregistered call settles as failed; its error goes back to the model.
+        const recovered = await renewed.harness.runStep(stepInput(renewed.repositoryPath));
+        expect(recovered.summary).toBe("Review complete.");
+        expect(renewed.delegated).toHaveLength(renewed.turns + 1);
+        expect(JSON.stringify(renewed.delegated.at(-1)!.messages)).toContain(
+          "Tool no_such_tool not found",
         );
-        expect(failure.category).toBe("provider-terminal");
-        expect(failure.message).toContain("unpreflighted tool result");
-        expect(failure.evidence?.executionLease).toMatchObject({
-          terminalReason: "evidence-preservation-required",
-        });
-        expect(failure.evidence?.tools.preExecutionRejections).toBeUndefined();
-        expect(renewed.delegated).toHaveLength(renewed.turns);
         return;
       }
       const result = await renewed.harness.runStep(stepInput(renewed.repositoryPath));

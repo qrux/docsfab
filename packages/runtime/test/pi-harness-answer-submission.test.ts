@@ -694,28 +694,29 @@ describe("PiHarness answer submitted through the tool call", () => {
     );
 
     it(
-      "refuses a mixed batch when the SDK rejects its submission before host preflight",
+      "survives an SDK-rejected submission in a mixed batch by restarting the attempt (dfx fork)",
       async () => {
         const repositoryPath = await createRepository();
         const input = await qualityStepInput(repositoryPath);
         const bodies = recordingProvider([
           rawToolCallTurn([...lsCalls("below", 2), submissionCall("submit-1", "[1]")]),
+          rawToolCallTurn([submissionCall("submit-2", SUBMISSION)], { created: 2 }),
+          textTurn(FIXTURE_REPORT),
         ]);
 
-        const error = await captureInferenceFailure(
+        const execution = await run(
           toolPathHarness({ maxProviderTurns: MAX_PROVIDER_TURNS }),
           input,
         );
 
-        expect(bodies).toHaveLength(1);
-        expect(error.category).toBe("provider-terminal");
-        expect(error.rejection).toBeUndefined();
-        expect(error.message).toContain("unpreflighted tool result");
-        expect(error.evidence?.executionLease).toMatchObject({
-          terminalReason: "evidence-preservation-required",
-        });
-        expect(error.evidence?.tools).toMatchObject({ totalCalls: 2 });
-        expect(error.evidence?.tools.preExecutionRejections).toBeUndefined();
+        expect(execution.status).toBe("succeeded");
+        // DocsFab discards the attempt with the malformed submission and restarts the
+        // step fresh: the next request carries no history and no error. (dfx TODO:
+        // return the submission's error to the model instead of restarting.)
+        expect(bodies.length).toBeGreaterThanOrEqual(2);
+        const retry = bodies[1] as { messages: { role: string }[] };
+        expect(retry.messages.map((message) => message.role)).not.toContain("assistant");
+        expect(JSON.stringify(retry)).not.toContain("Validation failed for tool");
       },
       SESSION,
     );

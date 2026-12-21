@@ -65,10 +65,21 @@ export function settlePiActiveToolBatch(
   actions: PiTurnSettlementActions,
 ): SettlementResult[] {
   // The SDK can reject a name/schema before beforeToolCall even after
-  // another call opened this lease batch. That result is not execution
-  // evidence and cannot be charged as a host call.
-  if (!batch.authorized.every((digest) => batch.preflighted.has(digest))) {
-    throw new Error("Pi execution lease observed an unpreflighted tool result.");
+  // another call opened this lease batch. Such a call never executed on the
+  // host. dfx fork: rather than ending the run, settle it as a failed call so
+  // the model sees the error and can retry. Only an error result qualifies:
+  // an unpreflighted call that claims success still fails closed, so no call
+  // that skipped host preflight can ever be credited as succeeded.
+  const unpreflighted = batch.authorized.filter((digest) => !batch.preflighted.has(digest));
+  if (unpreflighted.length > 0) {
+    const resultById = new Map(toolResults.map((result) => [result.toolCallId, result]));
+    const allSdkRejected = unpreflighted.every((digest) => {
+      const call = batch.calls.find((candidate) => candidate.sha256 === digest);
+      return call !== undefined && resultById.get(call.id)?.isError === true;
+    });
+    if (!allSdkRejected) {
+      throw new Error("Pi execution lease observed an unpreflighted tool result.");
+    }
   }
   const results = validatePiBatchSettlement(batch.calls, batch.authorized, toolResults);
   if ([...batch.hostDenied].some((digest) => batch.authorized.includes(digest))) {

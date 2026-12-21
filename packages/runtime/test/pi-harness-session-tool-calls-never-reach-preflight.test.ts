@@ -100,30 +100,30 @@ describe("PiHarness turns whose tool calls never reach host preflight", () => {
     });
   });
 
-  it("does not call a pre-hook rejection an executed lease failure in a mixed batch", async () => {
+  it("settles a pre-hook rejection in a mixed batch as a failed call and continues (dfx fork)", async () => {
     const repositoryPath = await createRepository();
-    vi.stubGlobal(
-      "fetch",
-      scriptedProvider([
-        toolTurn(
-          [
-            { id: "call-0", name: "ls", arguments: { path: "." } },
-            { id: "call-1", name: "no_such_tool", arguments: {} },
-          ],
-          1,
-        ),
-        textTurn("The documentation audit is complete."),
-      ]),
-    );
+    const bodies: string[] = [];
+    const scripted = scriptedProvider([
+      toolTurn(
+        [
+          { id: "call-0", name: "ls", arguments: { path: "." } },
+          { id: "call-1", name: "no_such_tool", arguments: {} },
+        ],
+        1,
+      ),
+      textTurn("The documentation audit is complete."),
+    ]);
+    vi.stubGlobal("fetch", async (url: unknown, init?: RequestInit) => {
+      bodies.push(String(init?.body ?? ""));
+      return scripted(url as never, init);
+    });
     const harness = await createAuditHarness();
 
-    const error = await captureInferenceFailure(harness, stepInput(repositoryPath));
+    const result = await harness.runStep(stepInput(repositoryPath));
 
-    expect(error.evidence?.executionLease).toMatchObject({
-      terminalReason: "evidence-preservation-required",
-      terminalDisposition: "evidence-invalid",
-    });
-    expect(error.evidence?.tools?.preExecutionRejections).toBeUndefined();
+    expect(result.executionLease).toMatchObject({ terminalReason: "completed" });
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toContain("Tool no_such_tool not found");
   });
 
   // Each vector below satisfies every earlier clause of the predicate so the
