@@ -58,7 +58,7 @@ import {
   loadWriterSourceFactMethod,
   VIRTUAL_WORKSPACE_CWD,
 } from "./pi-session.js";
-import { assemblePiStepTools } from "./pi-step/tool-assembly.js";
+import { assemblePiStepTools, readTextRenderingForStep } from "./pi-step/tool-assembly.js";
 import { summarizeToolFailureCategories } from "./pi-tool-confine.js";
 import { readWorkspaceFirst } from "./read-first.js";
 import { admitAuthoringRevisionReply } from "./reply-admission/authoring-revision.js";
@@ -76,6 +76,9 @@ import { runHostZeroSourceJudgment } from "./zero-source-judgment.js";
 
 const STEP_MAX_TURNS = 200;
 const STEP_TIMEOUT_MS = 1_800_000;
+
+/** Fork addition: these steps get the whole repository before their first turn. */
+const READ_FIRST_STEPS = new Set(["plan-documentation", "derive-source-obligations"]);
 
 const TOOL_NAME_NOTE =
   "Your tools are named mcp__docsfab__<name>. Where instructions name a tool such as `read` or `grep`, use mcp__docsfab__read or mcp__docsfab__grep.";
@@ -212,9 +215,10 @@ export class ClaudeAgentSdkHarness extends PiHarness {
     );
 
     const tools = conversationTools(stepTools, activity, input.signal);
+    const numberedReads = readTextRenderingForStep(input) === "source-coordinates";
     const repositoryFiles =
-      input.step.id === "plan-documentation"
-        ? `${await readFirst(input.repositoryPath, tools)}\n\n`
+      READ_FIRST_STEPS.has(input.step.id)
+        ? `${await readFirst(input.repositoryPath, tools, numberedReads)}\n\n`
         : "";
     let decodedReply: string | undefined;
     try {
@@ -474,9 +478,13 @@ function conversationTools(
   }));
 }
 
-function readFirst(root: string, tools: readonly ConversationTool[]): Promise<string> {
+function readFirst(
+  root: string,
+  tools: readonly ConversationTool[],
+  lineNumbers: boolean,
+): Promise<string> {
   const read = tools.find((tool) => tool.name === "read");
-  if (!read) throw new Error("The planner has no read tool to read the repository with.");
+  if (!read) throw new Error("The step has no read tool to read the repository with.");
   let calls = 0;
   return readWorkspaceFirst(root, async (parameters) => {
     calls += 1;
@@ -485,7 +493,7 @@ function readFirst(root: string, tools: readonly ConversationTool[]): Promise<st
       .map((block) => (block as { text?: unknown }).text)
       .filter((text): text is string => typeof text === "string")
       .join("");
-  });
+  }, lineNumbers);
 }
 
 function assertSourceAuthority(input: HarnessStepInput): void {

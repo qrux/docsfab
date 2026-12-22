@@ -12,9 +12,13 @@ import { temporaryRoots } from "./helpers/temp.js";
 
 const temporaryDirectories = temporaryRoots();
 
-async function workspace() {
+async function workspace(readTextRendering: "raw" | "source-coordinates" = "raw") {
   const root = await temporaryDirectories.create("docsfab-read-first-");
-  const toolSet = await createConfinedToolSet({ workspacePath: root, allowWrite: false });
+  const toolSet = await createConfinedToolSet({
+    workspacePath: root,
+    allowWrite: false,
+    readTextRendering,
+  });
   const tool = toolSet.definitions.find((definition) => definition.name === "read");
   if (!tool) throw new Error("Missing read tool");
   let calls = 0;
@@ -59,5 +63,15 @@ describe("read-first", () => {
     expect(text).toContain("----- FILE: src/a.c -----\nint a;\n");
     expect(text).not.toContain("HOST-FILE");
     expect(text).toContain("Not included: blob.bin");
+  });
+
+  it("keeps every line's number when the step's reads carry source lines", async () => {
+    const { root, read } = await workspace("source-coordinates");
+    const lines = Array.from({ length: 5000 }, (_, index) => (index % 4 === 0 ? "" : `x${index}`));
+    await writeFile(join(root, "a.c"), `${lines.join("\n")}\n`);
+    const text = await readWorkspaceFirst(root, read, true);
+    const body = lines.map((line, index) => `${index + 1}\t${line}`).join("\n");
+    expect(text).toContain(`----- FILE: a.c -----\n${body}\n`);
+    expect(text).not.toContain("Not included");
   });
 });
