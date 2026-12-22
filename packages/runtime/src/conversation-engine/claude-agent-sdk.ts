@@ -207,6 +207,8 @@ export async function converseWithClaudeAgentSdk(
   const child: Record<string, string> = {
     PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+    // A conversation too long for the window must fail, never be summarized behind DocsFab's back.
+    DISABLE_AUTO_COMPACT: "1",
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(request.maxOutputTokens),
     MAX_MCP_OUTPUT_TOKENS: "200000",
@@ -285,6 +287,9 @@ export async function converseWithClaudeAgentSdk(
   try {
     for await (const message of query) {
       if (message.type === "assistant" && !message.parent_tool_use_id) request.onTurn?.();
+      if (message.type === "system" && message.subtype === "compact_boundary") {
+        stop(new Error("The Claude Agent SDK compacted the conversation."));
+      }
       if (message.type === "result") {
         result = message;
         finish();

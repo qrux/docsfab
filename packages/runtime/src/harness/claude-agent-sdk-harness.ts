@@ -60,6 +60,7 @@ import {
 } from "./pi-session.js";
 import { assemblePiStepTools } from "./pi-step/tool-assembly.js";
 import { summarizeToolFailureCategories } from "./pi-tool-confine.js";
+import { readWorkspaceFirst } from "./read-first.js";
 import { admitAuthoringRevisionReply } from "./reply-admission/authoring-revision.js";
 import type { ReplyAdmissionContext } from "./reply-admission/context.js";
 import { admitEditorialAssessmentReply } from "./reply-admission/editorial-assessment.js";
@@ -210,13 +211,18 @@ export class ClaudeAgentSdkHarness extends PiHarness {
       skillContent.toString("utf8"),
     );
 
+    const tools = conversationTools(stepTools, activity, input.signal);
+    const repositoryFiles =
+      input.step.id === "plan-documentation"
+        ? `${await readFirst(input.repositoryPath, tools)}\n\n`
+        : "";
     let decodedReply: string | undefined;
     try {
       const reply = await converseWithClaudeAgentSdk({
         system,
-        prompt: expandGovernedSkillCommand(hostPrompt, skillId, skillBlock),
+        prompt: repositoryFiles + expandGovernedSkillCommand(hostPrompt, skillId, skillBlock),
         model: this.executionProfile.modelId,
-        tools: conversationTools(stepTools, activity, input.signal),
+        tools,
         thinking: this.executionProfile.profile.reasoning,
         effort: this.executionProfile.reasoningEffort,
         maxTurns: STEP_MAX_TURNS,
@@ -466,6 +472,20 @@ function conversationTools(
       }
     },
   }));
+}
+
+function readFirst(root: string, tools: readonly ConversationTool[]): Promise<string> {
+  const read = tools.find((tool) => tool.name === "read");
+  if (!read) throw new Error("The planner has no read tool to read the repository with.");
+  let calls = 0;
+  return readWorkspaceFirst(root, async (parameters) => {
+    calls += 1;
+    const content = await read.execute(`read-first-${calls}`, parameters);
+    return content
+      .map((block) => (block as { text?: unknown }).text)
+      .filter((text): text is string => typeof text === "string")
+      .join("");
+  });
 }
 
 function assertSourceAuthority(input: HarnessStepInput): void {
