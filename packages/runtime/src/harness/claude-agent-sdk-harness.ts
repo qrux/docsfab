@@ -72,6 +72,13 @@ import {
 import { admitPlannerReply, confirmProposedUpdatePlan } from "./reply-admission/planner.js";
 import { admitQualityArtifactReply } from "./reply-admission/quality-artifact.js";
 import { admitReviewResultReply } from "./reply-admission/review-result.js";
+import { withCallLog } from "./call-log.js";
+import {
+  openSandboxedShell,
+  type SandboxedShell,
+  SHELL_NOTE,
+  shellConfigured,
+} from "./sandboxed-shell.js";
 import { runHostZeroSourceJudgment } from "./zero-source-judgment.js";
 
 const STEP_MAX_TURNS = 200;
@@ -160,6 +167,7 @@ export class ClaudeAgentSdkHarness extends PiHarness {
           `<project_instructions path="${path}">\n${content}\n</project_instructions>`,
       ),
       TOOL_NAME_NOTE,
+      ...(shellConfigured(input.step.id) ? [SHELL_NOTE] : []),
       `Current working directory: ${VIRTUAL_WORKSPACE_CWD}`,
     ]
       .filter((part) => part.trim())
@@ -220,8 +228,14 @@ export class ClaudeAgentSdkHarness extends PiHarness {
       READ_FIRST_STEPS.has(input.step.id)
         ? `${await readFirst(input.repositoryPath, tools, numberedReads)}\n\n`
         : "";
+    let shell: SandboxedShell | undefined;
     let decodedReply: string | undefined;
     try {
+      // Outside the activity counts: those are for DocsFab's own granted tools. The call log has it.
+      if (shellConfigured(input.step.id)) {
+        shell = await openSandboxedShell(input.repositoryPath, input.step.id);
+        tools.push(loggedShell(shell.tool, input));
+      }
       const reply = await converseWithClaudeAgentSdk({
         system,
         prompt: repositoryFiles + expandGovernedSkillCommand(hostPrompt, skillId, skillBlock),
@@ -388,6 +402,7 @@ export class ClaudeAgentSdkHarness extends PiHarness {
         [],
       );
     } finally {
+      await shell?.close();
       confinedTools.disposeReviewReadObservation();
       confinedTools.disposeReviewChangeObservation();
     }
@@ -494,6 +509,24 @@ function readFirst(
       .filter((text): text is string => typeof text === "string")
       .join("");
   }, lineNumbers);
+}
+
+function loggedShell(tool: ConversationTool, input: HarnessStepInput): ConversationTool {
+  const [logged] = withCallLog(
+    [
+      {
+        name: tool.name,
+        execute: async (callId: string, parameters: unknown) => ({
+          content: await tool.execute(callId, parameters),
+        }),
+      },
+    ],
+    { runId: input.runId, workflow: input.workflow.name, stepId: input.step.id },
+  );
+  return {
+    ...tool,
+    execute: async (callId, parameters) => (await logged!.execute(callId, parameters)).content,
+  };
 }
 
 function assertSourceAuthority(input: HarnessStepInput): void {
