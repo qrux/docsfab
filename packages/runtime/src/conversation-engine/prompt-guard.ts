@@ -21,8 +21,6 @@ export const GUARD_SOURCE_ENVIRONMENT_VARIABLE = "DOCSFAB_GUARD_SOURCE";
 /** This many consecutive non-blank lines of a file, or all of a shorter one, count as its contents. */
 const RUN_LINES = 8;
 const RUN_BYTES = 160;
-/** Far above any prompt DocsFab builds by itself, and far below the pasted ones. */
-const MAX_PROMPT_CHARACTERS = 400_000;
 const SKIPPED = new Set([".git", "node_modules"]);
 
 export class RepositoryPastedError extends Error {}
@@ -136,8 +134,7 @@ export async function guardPrompt(
     : { rest: text, excerpts: [] };
   const { checked, pasted } = await pastedFiles(rest, source, request.page);
   if (checked === 0) throw new RepositoryPastedError("The prompt guard found no source to compare.");
-  const tooLong = text.length > MAX_PROMPT_CHARACTERS;
-  const ok = pasted.length === 0 && !tooLong;
+  const ok = pasted.length === 0;
   const row = {
     step: label,
     file,
@@ -147,16 +144,11 @@ export async function guardPrompt(
     filesChecked: checked,
     pasted,
     ...(evidenceCheck ? { excerpts } : {}),
-    ...(tooLong ? { tooLong } : {}),
   };
   await appendFile(join(directory, "index.jsonl"), `${JSON.stringify(row)}\n`, { mode: 0o600 });
   if (!ok) {
     throw new RepositoryPastedError(
-      `Prompt guard: ${label} was not sent. ${
-        pasted.length > 0
-          ? `It holds the contents of ${pasted.length} repository file(s), such as ${pasted[0]}.`
-          : `It is ${text.length} characters long.`
-      }`,
+      `Prompt guard: ${label} was not sent. It holds the contents of ${pasted.length} repository file(s), such as ${pasted[0]}.`,
     );
   }
 }
