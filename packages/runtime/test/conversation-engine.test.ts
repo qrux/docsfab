@@ -52,7 +52,7 @@ export function query({ prompt, options }) {
     const first = await prompt[Symbol.asyncIterator]().next();
     if (closed || first.done) return;
     state.prompt = first.value.message.content;
-    const server = options.mcpServers.docsfab?.instance;
+    const server = Object.values(options.mcpServers)[0]?.instance;
     if (server) {
       const waiting = new Map();
       const transport = { async start() {}, async send(m) { waiting.get(m.id)(m.result); } };

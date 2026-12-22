@@ -10,7 +10,7 @@
  * cut-answer continuations do not apply. Answer paths that need Pi's raw
  * tool-call stream are refused rather than approximated.
  */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { validateToolArguments } from "@earendil-works/pi-ai";
@@ -20,6 +20,7 @@ import {
   type ConversationTool,
   converseWithClaudeAgentSdk,
 } from "../conversation-engine/claude-agent-sdk.js";
+import { RepositoryPastedError } from "../conversation-engine/prompt-guard.js";
 import { assertWorkflowActive } from "../execution/cancellation.js";
 import {
   type HarnessStepInput,
@@ -62,9 +63,8 @@ import {
   loadWriterSourceFactMethod,
   VIRTUAL_WORKSPACE_CWD,
 } from "./pi-session.js";
-import { assemblePiStepTools, readTextRenderingForStep } from "./pi-step/tool-assembly.js";
+import { assemblePiStepTools } from "./pi-step/tool-assembly.js";
 import { summarizeToolFailureCategories } from "./pi-tool-confine.js";
-import { readWorkspaceFirst } from "./read-first.js";
 import { admitAuthoringRevisionReply } from "./reply-admission/authoring-revision.js";
 import type { ReplyAdmissionContext } from "./reply-admission/context.js";
 import { admitEditorialAssessmentReply } from "./reply-admission/editorial-assessment.js";
@@ -82,20 +82,21 @@ import {
   openSandboxedShell,
   type SandboxedShell,
 } from "./sandboxed-shell.js";
-import { isTesterWriter, testerManual, testerPrompt, testerSystem } from "./writer-orders.js";
+import {
+  handsSystem,
+  isTesterWriter,
+  stockPromptFor,
+  testerManual,
+  testerPrompt,
+  testerSystem,
+  usesHands,
+} from "./writer-orders.js";
 import { runHostZeroSourceJudgment } from "./zero-source-judgment.js";
 
 const STEP_MAX_TURNS = 200;
 const STEP_TIMEOUT_MS = 1_800_000;
 const TESTER_MAX_TURNS = 500;
 const TESTER_TIMEOUT_MS = 5_400_000;
-
-/** Fork addition: these steps get the whole repository before their first turn. */
-const READ_FIRST_STEPS = new Set([
-  "plan-documentation",
-  "derive-source-obligations",
-  "write-documentation",
-]);
 
 const TOOL_NAME_NOTE =
   "Your tools are named mcp__docsfab__<name>. Where instructions name a tool such as `read` or `grep`, use mcp__docsfab__read or mcp__docsfab__grep.";
@@ -207,7 +208,9 @@ export class ClaudeAgentSdkHarness extends PiHarness {
     const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     const collectAttemptEvidence = () => this.attemptEvidence(input, stepTools, activity, usage, turns);
 
-    const governedAssets = confinedTools.governedSkillVirtualPath
+    const boxed = tester && usesHands();
+    // The hands cannot reach DocsFab's own assets, so b2 is not told about them.
+    const governedAssets = confinedTools.governedSkillVirtualPath && !boxed
       ? [
           "",
           "",
@@ -225,7 +228,9 @@ export class ClaudeAgentSdkHarness extends PiHarness {
       governedAssets + styleContext + evaluatorContract + writerMethod,
       this.executionProfile.profile.maxOutputTokens,
     );
-    const hostPrompt = tester ? testerPrompt(stockPrompt) : stockPrompt;
+    const hostPrompt = tester
+      ? testerPrompt(stockPrompt)
+      : stockPromptFor(stockPrompt, input);
     const placeholderScope = requiresStructuredResponseEnvelope(input)
       ? contractPlaceholderScope(hostPrompt)
       : EMPTY_CONTRACT_PLACEHOLDER_SCOPE;
@@ -233,30 +238,28 @@ export class ClaudeAgentSdkHarness extends PiHarness {
       { id: skillId, virtualRoot: governedSkillVirtualRoot(skillId) },
       tester ? testerManual(skillContent.toString("utf8")) : skillContent.toString("utf8"),
     );
-    const stepPrompt = expandGovernedSkillCommand(hostPrompt, skillId, skillBlock);
-    if (input.step.id === "write-documentation") {
-      await keepBeside("writer-prompt.txt", `${system}\n\n=== PROMPT ===\n\n${stepPrompt}`);
-    }
+    const stepPrompt = expandGovernedSkillCommand(
+      hostPrompt,
+      skillId,
+      boxed ? `${testerManual(skillContent.toString("utf8"))}\n\n` : skillBlock,
+    );
 
     const tools = conversationTools(stepTools, activity, input.signal);
-    const numberedReads = readTextRenderingForStep(input) === "source-coordinates";
-    const repositoryFiles =
-      READ_FIRST_STEPS.has(input.step.id)
-        ? `${await readFirst(input.repositoryPath, tools, numberedReads)}\n\n`
-        : "";
     let shell: SandboxedShell | undefined;
     let decodedReply: string | undefined;
     try {
       // Outside the activity counts: those are for DocsFab's own granted tools. The call log has it.
       if (tester) {
-        shell = await openSandboxedShell(input.repositoryPath, input.step.id);
-        tools.push(loggedShell(shell.tool, input));
+        shell = await openSandboxedShell(input.repositoryPath, input.step.id, process.env, boxed);
+        tools.push(...shell.tools.map((tool) => loggedShell(tool, input)));
       }
       const reply = await converseWithClaudeAgentSdk({
-        system,
-        prompt: repositoryFiles + stepPrompt,
+        system: boxed ? handsSystem(join(shell!.box, "work")) : system,
+        prompt: stepPrompt,
         model: this.executionProfile.modelId,
-        tools,
+        ...(boxed ? { server: "hands", tools: tools.slice(-shell!.tools.length) } : { tools }),
+        label: input.step.id,
+        page: await writtenPages(input),
         thinking: this.executionProfile.profile.reasoning,
         effort: this.executionProfile.reasoningEffort,
         maxTurns: tester ? TESTER_MAX_TURNS : STEP_MAX_TURNS,
@@ -271,7 +274,7 @@ export class ClaudeAgentSdkHarness extends PiHarness {
       }).catch((error: unknown) => {
         assertWorkflowActive(input.signal);
         const failure =
-          error instanceof ClaudePlanRequiredError
+          error instanceof ClaudePlanRequiredError || error instanceof RepositoryPastedError
             ? { category: "invalid-request" as const, retryable: false }
             : classifyModelFailure(error);
         throw new InferenceStepError(
@@ -285,6 +288,7 @@ export class ClaudeAgentSdkHarness extends PiHarness {
       });
       assertWorkflowActive(input.signal);
       Object.assign(usage, reply.usage);
+      if (boxed) await takePages(input, shell!.box, tools);
       const response = reply.text;
       if (!response.trim()) {
         throw new InferenceStepError(
@@ -517,30 +521,40 @@ function conversationTools(
   }));
 }
 
-function readFirst(
-  root: string,
-  tools: readonly ConversationTool[],
-  lineNumbers: boolean,
-): Promise<string> {
-  const read = tools.find((tool) => tool.name === "read");
-  if (!read) throw new Error("The step has no read tool to read the repository with.");
-  let calls = 0;
-  return readWorkspaceFirst(root, async (parameters) => {
-    calls += 1;
-    const content = await read.execute(`read-first-${calls}`, parameters);
-    return content
-      .map((block) => (block as { text?: unknown }).text)
-      .filter((text): text is string => typeof text === "string")
-      .join("");
-  }, lineNumbers);
-}
-
 /** Evidence for the operator, next to the boxes; only when a box folder is configured. */
 async function keepBeside(name: string, text: string): Promise<void> {
   const folder = process.env[BOX_DIRECTORY_ENVIRONMENT_VARIABLE]?.trim();
   if (!folder) return;
   await mkdir(folder, { recursive: true, mode: 0o700 });
   await writeFile(join(folder, name), text, { mode: 0o600 });
+}
+
+/** The planned pages as they stand: a later step's prompt may quote them. */
+async function writtenPages(input: HarnessStepInput): Promise<string> {
+  if (!input.planBinding) return "";
+  const pages = documentationPlanWritePaths(input.planBinding).map((path) =>
+    readFile(join(input.repositoryPath, path), "utf8").catch(() => ""),
+  );
+  return (await Promise.all(pages)).join("\n");
+}
+
+/** The planned page, and nothing else, from the box into the repository through DocsFab's own `write`. */
+async function takePages(
+  input: HarnessStepInput,
+  box: string,
+  tools: readonly ConversationTool[],
+): Promise<void> {
+  const write = tools.find((tool) => tool.name === "write");
+  if (!write || !input.planBinding) throw new Error("The box's page has no way back.");
+  for (const path of documentationPlanWritePaths(input.planBinding)) {
+    const file = join(box, "work", path);
+    const real = await realpath(file).catch(() => "");
+    const info = real === file ? await lstat(file) : undefined;
+    if (!info?.isFile() || info.size > 4 * 1024 * 1024) {
+      throw new Error(`The writer left no page at ${path} in the box.`);
+    }
+    await write.execute(`from-box-${path}`, { path, content: await readFile(file, "utf8") });
+  }
 }
 
 function loggedShell(tool: ConversationTool, input: HarnessStepInput): ConversationTool {

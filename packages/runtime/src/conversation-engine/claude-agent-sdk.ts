@@ -15,8 +15,10 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { guardPrompt } from "./prompt-guard.js";
+
 export const AGENT_SDK_ENVIRONMENT_VARIABLE = "DOCSFAB_AGENT_SDK";
-const SERVER = "docsfab";
+const DEFAULT_SERVER = "docsfab";
 const PASSED_ENVIRONMENT = [
   "HOME",
   "USER",
@@ -41,6 +43,12 @@ export interface ConversationRequest {
   readonly prompt: string;
   readonly model: string;
   readonly tools: readonly ConversationTool[];
+  /** The tools are named `mcp__<server>__<name>`; `docsfab` unless given. */
+  readonly server?: string | undefined;
+  /** Names the saved prompt: the step's id. */
+  readonly label?: string | undefined;
+  /** The page being written, which a later step's prompt may quote. */
+  readonly page?: string | undefined;
   readonly thinking: boolean;
   readonly effort?: string | undefined;
   readonly maxTurns: number;
@@ -122,7 +130,7 @@ async function loadAgentSdk(environment: NodeJS.ProcessEnv): Promise<AgentSdk> {
  * The tools as an in-process MCP server. The SDK only calls `connect`, so the
  * four methods it speaks are answered here and no MCP package is needed.
  */
-function toolServer(tools: readonly ConversationTool[]) {
+function toolServer(tools: readonly ConversationTool[], SERVER: string) {
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   let sequence = 0;
   const call = async (params: McpMessage["params"]) => {
@@ -203,6 +211,8 @@ export async function converseWithClaudeAgentSdk(
   request: ConversationRequest,
   environment: NodeJS.ProcessEnv = process.env,
 ): Promise<ConversationResult> {
+  const SERVER = request.server ?? DEFAULT_SERVER;
+  await guardPrompt({ ...request, label: request.label ?? "one-shot" }, environment);
   const sdk = await loadAgentSdk(environment);
   const child: Record<string, string> = {
     PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
@@ -248,7 +258,7 @@ export async function converseWithClaudeAgentSdk(
       tools: [],
       mcpServers:
         request.tools.length > 0
-          ? { [SERVER]: { type: "sdk", name: SERVER, instance: toolServer(request.tools) } }
+          ? { [SERVER]: { type: "sdk", name: SERVER, instance: toolServer(request.tools, SERVER) } }
           : {},
       strictMcpConfig: true,
       allowedTools: request.tools.map((tool) => `mcp__${SERVER}__${tool.name}`),

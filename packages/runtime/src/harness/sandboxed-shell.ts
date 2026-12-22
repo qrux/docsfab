@@ -8,7 +8,7 @@
  * inside the copy, and nothing carried back. Boxes are kept under `DOCSFAB_BOX_DIR` as evidence.
  */
 import { type ChildProcess, spawn } from "node:child_process";
-import { access, cp, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { access, cp, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { createInterface } from "node:readline";
@@ -36,7 +36,7 @@ const BASH_SCHEMA = {
 };
 
 export interface SandboxedShell {
-  readonly tool: ConversationTool;
+  readonly tools: readonly ConversationTool[];
   readonly box: string;
   close(): Promise<void>;
 }
@@ -47,8 +47,14 @@ function absolute(environment: NodeJS.ProcessEnv, name: string): string {
   return value;
 }
 
+interface Offered {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: { readonly required?: readonly string[] };
+}
+
 /** The box's one way out: it says hello, asks before each call, and hands back each result. */
-async function listen(socket: string): Promise<Server> {
+async function listen(socket: string, offered: readonly Offered[]): Promise<Server> {
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -59,23 +65,15 @@ async function listen(socket: string): Promise<Server> {
         if (request.url === "/h/v1/hello") {
           answer = {
             instructions: "",
-            tools: [
-              {
-                name: "bash",
-                description: BASH_DESCRIPTION,
-                inputSchema: BASH_SCHEMA,
-                runs: "box",
-              },
-            ],
+            tools: offered.map((tool) => ({ ...tool, runs: "box" })),
           };
         } else if (request.url === "/h/v1/ask") {
+          const tool = offered.find(({ name }) => name === body.tool);
+          const missing = tool?.inputSchema.required?.filter((key) => body.input?.[key] === undefined);
           answer =
-            body.tool === "bash" && typeof body.input?.command === "string"
-              ? {
-                  answer: "yes",
-                  input: { command: body.input.command, timeout: body.input.timeout },
-                }
-              : { answer: "no", reason: "Only bash with a command is offered here." };
+            tool && missing?.length === 0
+              ? { answer: "yes", input: body.input ?? {} }
+              : { answer: "no", reason: tool ? `Missing: ${missing!.join(", ")}` : "No such tool." };
         } else if (request.url === "/h/v1/result") {
           answer = {};
         }
@@ -151,6 +149,7 @@ export async function openSandboxedShell(
   workspace: string,
   stepId: string,
   environment: NodeJS.ProcessEnv = process.env,
+  allHands = false,
 ): Promise<SandboxedShell> {
   const hands = await realpath(absolute(environment, HANDS_ENVIRONMENT_VARIABLE));
   for (const name of ["run.sh", "run.sb", "hands-server.mjs"]) await access(join(hands, name));
@@ -193,7 +192,10 @@ export async function openSandboxedShell(
     await rm(socketDirectory, { recursive: true, force: true });
   };
   try {
-    server = await listen(socket);
+    const offered: readonly Offered[] = allHands
+      ? JSON.parse(await readFile(join(hands, "tools.json"), "utf8")).tools
+      : [{ name: "bash", description: BASH_DESCRIPTION, inputSchema: BASH_SCHEMA }];
+    server = await listen(socket, offered);
     const node = await realpath(process.execPath);
     const nodeRead = SYSTEM_NODE.some((prefix) => node.startsWith(prefix))
       ? []
@@ -224,16 +226,20 @@ export async function openSandboxedShell(
     return {
       box,
       close,
-      tool: {
-        name: "bash",
-        description: BASH_DESCRIPTION,
-        inputSchema: BASH_SCHEMA,
-        async execute(_callId, input) {
-          const result = await ask("tools/call", { name: "bash", arguments: input });
+      tools: offered.map(({ name, description, inputSchema }) => ({
+        name,
+        description,
+        inputSchema,
+        async execute(_callId: string, input: unknown) {
+          const result = await ask("tools/call", { name, arguments: input });
+          const content: readonly any[] = Array.isArray(result?.content) ? result.content : [];
           // A command that fails is an answer, not a broken tool: its exit code leads the text.
-          return Array.isArray(result?.content) ? result.content : [];
+          if (result?.isError && name !== "bash") {
+            throw new Error(content.map((block) => block?.text ?? "").join("\n") || `${name} failed.`);
+          }
+          return content;
         },
-      },
+      })),
     };
   } catch (error) {
     await close();
