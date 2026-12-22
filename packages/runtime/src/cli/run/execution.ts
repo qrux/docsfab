@@ -12,7 +12,7 @@ import {
   ModelRuntimeRequiredOperatorError,
 } from "../../config/runtime-loader.js";
 import { contextPacketInputWindow } from "../../context/budget.js";
-import { PiHarness } from "../../harness/pi.js";
+import { createStepHarness } from "../../harness/step-harness.js";
 import { DurableArtifactStore } from "../../artifacts/store.js";
 import { runWithHostBoundCanon } from "../../harness/canon-tools.js";
 import { resolveToolOutputCapBytes } from "../../harness/tool-output-cap.js";
@@ -460,14 +460,14 @@ async function executeWorkflowRunBound(
   const admittedHarness = baseHarness
     ? baseHarness
     : invocation.compositionRuntime
-      ? new PiHarness({
+      ? createStepHarness({
           ...harnessOptions,
           executionProfile: invocation.compositionRuntime.executionProfile,
           credential: invocation.compositionRuntime.credential,
           providerConnectionFactory: invocation.compositionRuntime.providerConnectionFactory,
         })
       : operatorBinding
-        ? new PiHarness({
+        ? createStepHarness({
             ...harnessOptions,
             executionProfile: operatorBinding.profile,
             credential: operatorBinding.credential,

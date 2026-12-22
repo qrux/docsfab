@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { createClaudeAgentSdkConnection } from "../conversation-engine/one-shot-connection.js";
+import { resolveConversationEngine } from "../conversation-engine/select.js";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -691,6 +693,11 @@ export function createProviderConnectionFactory(
       }
       if (input.profile.transport !== options.transport) {
         throw new Error("Provider connection transport does not match the selected factory.");
+      }
+      // Every model connection opens here, so no provider API is reachable under
+      // an engine that does not use one.
+      if (resolveConversationEngine() === "claude-agent-sdk") {
+        return createClaudeAgentSdkConnection(input.profile);
       }
       // The credential family stays bound to the route; the wire protocol is
       // the operator's choice, so any family runs over any transport.

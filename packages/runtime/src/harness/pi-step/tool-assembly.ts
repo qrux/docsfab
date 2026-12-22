@@ -14,6 +14,7 @@ import type { ResolveLimitsOptions } from "../../config/limits.js";
 import { buildRepositoryDiscoveryInventory } from "../../repository/inventory.js";
 import type { RepositoryWorkspace } from "../../repository/workspace/contracts.js";
 import { documentationPlanWritePaths } from "../../workflow-execution/plan-binding.js";
+import { withCallLog } from "../call-log.js";
 import { createConfinedToolSet, type ConfinedReadTextRendering } from "../confined-tools.js";
 import {
   createQualityAnswerRecordTool,
@@ -211,5 +212,13 @@ export async function assemblePiStepTools({
     input.toolCeiling === undefined && input.qualityAnswerRecords === undefined
       ? confinedTools.definitions
       : confinedTools.definitions.filter((definition) => grantedTools.includes(definition.name));
-  return { readEvidence, confinedTools, confinedToolDefinitions };
+  return {
+    readEvidence,
+    confinedTools,
+    confinedToolDefinitions: withCallLog(confinedToolDefinitions, {
+      runId: input.runId,
+      workflow: input.workflow.name,
+      stepId: input.step.id,
+    }),
+  };
 }

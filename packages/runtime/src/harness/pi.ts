@@ -375,11 +375,11 @@ interface BoundPiHarnessOptions extends PiHarnessBaseOptions {
 export type PiHarnessOptions = LegacyPiHarnessOptions | BoundPiHarnessOptions;
 
 export class PiHarness implements AgentHarness {
-  private readonly executionProfile: BoundModelExecutionProfile;
+  protected readonly executionProfile: BoundModelExecutionProfile;
   private readonly credential: ProviderCredential;
   private readonly providerConnectionFactory: ProviderConnectionFactory;
 
-  public constructor(private readonly options: PiHarnessOptions) {
+  public constructor(protected readonly options: PiHarnessOptions) {
     if (options.model !== undefined) {
       const bound = bindModelExecutionProfile(options.model);
       this.executionProfile = bound.profile;
@@ -458,7 +458,7 @@ export class PiHarness implements AgentHarness {
     return withTaskActivity({ ...activity, producerSessionId }, () => this.runStepObserved(input));
   }
 
-  private async runStepObserved(input: HarnessStepInput): Promise<HarnessStepResult> {
+  protected async runStepObserved(input: HarnessStepInput): Promise<HarnessStepResult> {
     // Resolved before anything is opened, so no read on the rejection path can
     // replace a rejection.
     const replyShapePolicy = resolveRejectedReplyShapePolicy();
@@ -3463,11 +3463,11 @@ export class PiHarness implements AgentHarness {
     return redactSecrets(error, [this.credential.apiKey]);
   }
 
-  private skillPolicyTools(input: HarnessStepInput): string[] {
+  protected skillPolicyTools(input: HarnessStepInput): string[] {
     return skillPolicyToolsForMode(input.step.mode, input.step.kind);
   }
 
-  private grantedTools(input: HarnessStepInput, historyRead: boolean): string[] {
+  protected grantedTools(input: HarnessStepInput, historyRead: boolean): string[] {
     return grantedToolsForStep(
       input.workflow,
       input.step,
@@ -3487,7 +3487,7 @@ export class PiHarness implements AgentHarness {
   }
 }
 
-function validateQualityCandidateToolBinding(
+export function validateQualityCandidateToolBinding(
   input: HarnessStepInput,
 ): HarnessStepInput["technicalVerification"] {
   const qualityArtifactBound = input.qualityProfileSelection !== undefined;
@@ -3548,7 +3548,7 @@ export function buildHostStepPrompt(
   );
 }
 
-function requiresAdmittedReviewResponse(input: HarnessStepInput): boolean {
+export function requiresAdmittedReviewResponse(input: HarnessStepInput): boolean {
   return (
     requiresSourceObligationLedger(input) ||
     requiresVerificationResult(input) ||
@@ -3556,7 +3556,7 @@ function requiresAdmittedReviewResponse(input: HarnessStepInput): boolean {
   );
 }
 
-function requiresStructuredResponseEnvelope(input: HarnessStepInput): boolean {
+export function requiresStructuredResponseEnvelope(input: HarnessStepInput): boolean {
   return (
     (input.step.skill === "plan-documentation" &&
       documentationPlanModeForWorkflow(input.workflow.name) !== undefined) ||

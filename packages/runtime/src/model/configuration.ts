@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { resolveConversationEngine } from "../conversation-engine/select.js";
 import { basename, sep } from "node:path";
 
 import { resolveDocsFabConfigurationRoot } from "../config/host-paths.js";
@@ -801,6 +802,7 @@ function collectModelProfileIssues(
   };
 
   for (const field of profileFieldNames(prefix)) {
+    if (field === `${prefix}_API_KEY` && !engineUsesProviderKey()) continue;
     const source = field === `${prefix}_API_KEY` ? (credentialEnv ?? field) : field;
     if (!present(source)) {
       add(
@@ -1086,6 +1088,10 @@ function assertConfiguredEndpointTransport(
   assertModelEndpointTransport(url, `${prefix}_BASE_URL`);
 }
 
+function engineUsesProviderKey(): boolean {
+  return resolveConversationEngine() === "pi";
+}
+
 export function parseModelEndpoint(
   environment: NodeJS.ProcessEnv,
   prefix: "MODEL" | "JUDGE" = "MODEL",
@@ -1146,7 +1152,9 @@ export function parseModelEndpoint(
     api: "openai-completions",
     ...(transport ? { transport } : {}),
     ...(credentialEnv ? { credentialEnv } : {}),
-    apiKey: requireValue(environment, `${prefix}_API_KEY`),
+    // Left empty, even when the variable is set, under an engine that uses no
+    // provider: anything that still opens a provider connection then fails there.
+    apiKey: engineUsesProviderKey() ? requireValue(environment, `${prefix}_API_KEY`) : "",
     profile,
     requestPolicy: {
       minimumOutputTokens: positiveInteger(environment, `${prefix}_API_MIN_OUTPUT_TOKENS`),
