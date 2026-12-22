@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Fork addition, off unless `DOCSFAB_HANDS` names the folder that holds the
- * sandbox (`run.sh`, `run.sb`, `hands-server.mjs`). A checking step then gets
- * `bash` in a box of its own: a copy of the workspace, no network, writes only
- * inside the copy, and nothing carried back. DocsFab's workspace stays
- * read-only to the step. Boxes are kept under `DOCSFAB_BOX_DIR` as evidence.
+ * Fork addition. `DOCSFAB_HANDS` names the folder that holds the sandbox
+ * (`run.sh`, `run.sb`, `hands-server.mjs`). A step that opens it gets `bash` in
+ * a box of its own: a copy of the workspace, no network, writes only
+ * inside the copy, and nothing carried back. Boxes are kept under `DOCSFAB_BOX_DIR` as evidence.
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import { access, cp, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
@@ -24,19 +23,6 @@ const STOP_TIMEOUT_MS = 5_000;
 const LEFT_OUT = new Set([".git", ".docsfab"]);
 const SYSTEM_NODE = ["/opt/homebrew/", "/usr/", "/Library/"];
 
-const SHELL_STEPS = new Set([
-  "provisional-technical-verification",
-  "verify-technical-accuracy",
-  "provisional-revised-technical-verification",
-  "verify-revised-technical-accuracy",
-]);
-
-export const SHELL_NOTE = [
-  "Command execution is authorized for this step. mcp__docsfab__bash runs commands in a private copy of the repository that includes the candidate documentation. It has no network, and nothing you change there reaches the repository or the documentation.",
-  "Check the documentation by running the software, not only by reading. Build it the way the documentation says to. Run the commands and examples the documentation shows, and write small tests of the behavior it claims: results, defaults, error messages, and edge cases.",
-  "Where the software contradicts the documentation, report the claim as conflicting, cite the source lines that explain it, and state what you ran and what it printed. If a command cannot run in the box, say so; that is a limit of the box, not a defect in the documentation.",
-].join("\n");
-
 const BASH_DESCRIPTION =
   "Run a bash command in a private copy of the repository. The working folder and exported variables carry over between calls. The default timeout is 2 minutes, at most 10. Output over 30,000 bytes per stream is cut in the middle.";
 
@@ -53,13 +39,6 @@ export interface SandboxedShell {
   readonly tool: ConversationTool;
   readonly box: string;
   close(): Promise<void>;
-}
-
-export function shellConfigured(
-  stepId: string,
-  environment: NodeJS.ProcessEnv = process.env,
-): boolean {
-  return SHELL_STEPS.has(stepId) && Boolean(environment[HANDS_ENVIRONMENT_VARIABLE]?.trim());
 }
 
 function absolute(environment: NodeJS.ProcessEnv, name: string): string {

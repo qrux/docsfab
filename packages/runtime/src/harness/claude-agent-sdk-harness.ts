@@ -10,6 +10,9 @@
  * cut-answer continuations do not apply. Answer paths that need Pi's raw
  * tool-call stream are refused rather than approximated.
  */
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
 import { validateToolArguments } from "@earendil-works/pi-ai";
 
 import {
@@ -38,6 +41,7 @@ import {
 } from "../workflow-execution/contract-placeholders.js";
 import { requiresTechnicalCorrection } from "../workflow-execution/source-obligation.js";
 import { assertOriginalSourceAuthorityAdmission } from "../workflow-execution/source-obligation-authority.js";
+import { documentationPlanWritePaths } from "../workflow-execution/plan-binding.js";
 import { RawToolCallCapture } from "./answer-submission.js";
 import { governedSkillVirtualRoot } from "./confined-tools.js";
 import { hostFillRefusedJudgment, refusedWithNoRetryLeft } from "./cut-judgment.js";
@@ -74,18 +78,24 @@ import { admitQualityArtifactReply } from "./reply-admission/quality-artifact.js
 import { admitReviewResultReply } from "./reply-admission/review-result.js";
 import { withCallLog } from "./call-log.js";
 import {
+  BOX_DIRECTORY_ENVIRONMENT_VARIABLE,
   openSandboxedShell,
   type SandboxedShell,
-  SHELL_NOTE,
-  shellConfigured,
 } from "./sandboxed-shell.js";
+import { isTesterWriter, testerManual, testerPrompt, testerSystem } from "./writer-orders.js";
 import { runHostZeroSourceJudgment } from "./zero-source-judgment.js";
 
 const STEP_MAX_TURNS = 200;
 const STEP_TIMEOUT_MS = 1_800_000;
+const TESTER_MAX_TURNS = 500;
+const TESTER_TIMEOUT_MS = 5_400_000;
 
 /** Fork addition: these steps get the whole repository before their first turn. */
-const READ_FIRST_STEPS = new Set(["plan-documentation", "derive-source-obligations"]);
+const READ_FIRST_STEPS = new Set([
+  "plan-documentation",
+  "derive-source-obligations",
+  "write-documentation",
+]);
 
 const TOOL_NAME_NOTE =
   "Your tools are named mcp__docsfab__<name>. Where instructions name a tool such as `read` or `grep`, use mcp__docsfab__read or mcp__docsfab__grep.";
@@ -145,7 +155,7 @@ export class ClaudeAgentSdkHarness extends PiHarness {
         })
       : "";
     const writerMethod =
-      input.step.skill === "write-documentation"
+      input.step.skill === "write-documentation" && !isTesterWriter(input.step)
         ? await loadWriterSourceFactMethod({
             skillCrateDirectory: this.options.skillCrateDirectory,
           })
@@ -159,7 +169,8 @@ export class ClaudeAgentSdkHarness extends PiHarness {
     });
     await resources.reload();
     const instructionFiles = resources.getAgentsFiles().agentsFiles;
-    const system = [
+    const tester = isTesterWriter(input.step);
+    const stockSystem = [
       resources.getSystemPrompt() ?? "",
       ...resources.getAppendSystemPrompt(),
       ...instructionFiles.map(
@@ -167,11 +178,11 @@ export class ClaudeAgentSdkHarness extends PiHarness {
           `<project_instructions path="${path}">\n${content}\n</project_instructions>`,
       ),
       TOOL_NAME_NOTE,
-      ...(shellConfigured(input.step.id) ? [SHELL_NOTE] : []),
       `Current working directory: ${VIRTUAL_WORKSPACE_CWD}`,
     ]
       .filter((part) => part.trim())
       .join("\n\n");
+    const system = tester ? testerSystem(stockSystem) : stockSystem;
 
     const stepTools = await assemblePiStepTools({
       step: input,
@@ -209,18 +220,23 @@ export class ClaudeAgentSdkHarness extends PiHarness {
           "Access governed assets only with the granted read-only filesystem tools: read, grep, find, or ls.",
         ].join("\n")
       : "";
-    const hostPrompt = buildHostStepPrompt(
+    const stockPrompt = buildHostStepPrompt(
       input,
       governedAssets + styleContext + evaluatorContract + writerMethod,
       this.executionProfile.profile.maxOutputTokens,
     );
+    const hostPrompt = tester ? testerPrompt(stockPrompt) : stockPrompt;
     const placeholderScope = requiresStructuredResponseEnvelope(input)
       ? contractPlaceholderScope(hostPrompt)
       : EMPTY_CONTRACT_PLACEHOLDER_SCOPE;
     const skillBlock = governedSkillBlock(
       { id: skillId, virtualRoot: governedSkillVirtualRoot(skillId) },
-      skillContent.toString("utf8"),
+      tester ? testerManual(skillContent.toString("utf8")) : skillContent.toString("utf8"),
     );
+    const stepPrompt = expandGovernedSkillCommand(hostPrompt, skillId, skillBlock);
+    if (input.step.id === "write-documentation") {
+      await keepBeside("writer-prompt.txt", `${system}\n\n=== PROMPT ===\n\n${stepPrompt}`);
+    }
 
     const tools = conversationTools(stepTools, activity, input.signal);
     const numberedReads = readTextRenderingForStep(input) === "source-coordinates";
@@ -232,20 +248,22 @@ export class ClaudeAgentSdkHarness extends PiHarness {
     let decodedReply: string | undefined;
     try {
       // Outside the activity counts: those are for DocsFab's own granted tools. The call log has it.
-      if (shellConfigured(input.step.id)) {
+      if (tester) {
         shell = await openSandboxedShell(input.repositoryPath, input.step.id);
         tools.push(loggedShell(shell.tool, input));
       }
       const reply = await converseWithClaudeAgentSdk({
         system,
-        prompt: repositoryFiles + expandGovernedSkillCommand(hostPrompt, skillId, skillBlock),
+        prompt: repositoryFiles + stepPrompt,
         model: this.executionProfile.modelId,
         tools,
         thinking: this.executionProfile.profile.reasoning,
         effort: this.executionProfile.reasoningEffort,
-        maxTurns: STEP_MAX_TURNS,
+        maxTurns: tester ? TESTER_MAX_TURNS : STEP_MAX_TURNS,
         maxOutputTokens: this.executionProfile.profile.maxOutputTokens,
-        timeoutMs: this.executionProfile.compositionPolicy?.timeoutMs ?? STEP_TIMEOUT_MS,
+        timeoutMs:
+          this.executionProfile.compositionPolicy?.timeoutMs ??
+          (tester ? TESTER_TIMEOUT_MS : STEP_TIMEOUT_MS),
         signal: input.signal,
         onTurn: () => {
           turns += 1;
@@ -364,6 +382,12 @@ export class ClaudeAgentSdkHarness extends PiHarness {
         technicalCorrectionEvidence,
         provisionalRichCandidateEvidence,
       } = judgment;
+      if (input.step.id === "write-documentation" && input.planBinding) {
+        for (const [index, path] of documentationPlanWritePaths(input.planBinding).entries()) {
+          const page = await readFile(join(input.repositoryPath, path), "utf8").catch(() => "");
+          await keepBeside(`draft-${index + 1}.md`, page);
+        }
+      }
       const observedSourceLines = confinedTools.getObservedSourceLines();
       const reviewReadObservation = confinedTools.getReviewReadObservation();
       const reviewChangeObservation = confinedTools.getReviewChangeObservation();
@@ -509,6 +533,14 @@ function readFirst(
       .filter((text): text is string => typeof text === "string")
       .join("");
   }, lineNumbers);
+}
+
+/** Evidence for the operator, next to the boxes; only when a box folder is configured. */
+async function keepBeside(name: string, text: string): Promise<void> {
+  const folder = process.env[BOX_DIRECTORY_ENVIRONMENT_VARIABLE]?.trim();
+  if (!folder) return;
+  await mkdir(folder, { recursive: true, mode: 0o700 });
+  await writeFile(join(folder, name), text, { mode: 0o600 });
 }
 
 function loggedShell(tool: ConversationTool, input: HarnessStepInput): ConversationTool {
