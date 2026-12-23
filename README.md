@@ -1,3 +1,5 @@
+> **This is an experimental fork of DocsFab, not an NVIDIA release.** [CHANGES.md](CHANGES.md) explains what is different and why.
+
 > **Early-access alpha.** This curated export is not accepting contributions. Public issues are welcome; pull requests are not merged. Refer to [CONTRIBUTING.md](CONTRIBUTING.md) for details and [SECURITY.md](SECURITY.md) to report vulnerabilities privately, never in a public issue. Source code is licensed under [Apache-2.0](LICENSE); skill instructions and documentation are licensed under [CC-BY-4.0](LICENSE-CC-BY-4.0). See [NOTICE](NOTICE) for license scope and third-party notices.
 
 The [reusable skill license](packages/skills/LICENSE) and
